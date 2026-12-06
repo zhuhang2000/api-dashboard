@@ -98,7 +98,7 @@
 
   <!-- 模型测试弹窗 -->
   <div v-if="state.testModal.account" class="modal-backdrop" @click.self="closeTestModal">
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="test-modal-title">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="test-modal-title" @click="closeDropdown">
       <header class="modal-header">
         <div class="modal-title-group">
           <h3 id="test-modal-title">模型测试</h3>
@@ -112,50 +112,96 @@
         </button>
       </header>
 
+      <div class="prompt-box">
+        <span class="prompt-label">请求提示词</span>
+        <div class="prompt-text" :class="{ empty: !state.testModal.prompt }">{{ formatTestPrompt }}</div>
+      </div>
+
       <form class="control-bar" @submit.prevent="runModelTest">
         <div class="field-group">
-          <label for="test-model">模型</label>
-          <div class="select-wrap">
-            <select
-              id="test-model"
-              class="select-input"
-              v-model="state.testModal.model"
-              :disabled="state.testModal.testing"
+          <span class="field-label">模型</span>
+          <div class="dropdown" @click.stop>
+            <button
+              class="dropdown-trigger"
+              :class="{ open: state.testModal.openDropdown === 'model' }"
+              type="button"
+              aria-haspopup="listbox"
+              :aria-expanded="state.testModal.openDropdown === 'model'"
+              :disabled="state.testModal.testing || state.testModal.loadingHistory"
+              @click="toggleDropdown('model')"
             >
-              <option v-for="option in modelOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <polyline points="6 9 12 15 18 9"></polyline>
-            </svg>
+              <span>{{ formatSelectedModel }}</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+            <div v-if="state.testModal.openDropdown === 'model'" class="dropdown-menu" role="listbox">
+              <button
+                v-for="option in modelOptions"
+                :key="option.value"
+                class="dropdown-option"
+                :class="{ selected: state.testModal.model === option.value }"
+                type="button"
+                role="option"
+                :aria-selected="state.testModal.model === option.value"
+                @click="selectModel(option.value)"
+              >
+                <span>{{ option.label }}</span>
+                <svg v-if="state.testModal.model === option.value" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
 
         <div class="field-group">
-          <label for="test-effort">思考程度</label>
-          <div class="select-wrap">
-            <select
-              id="test-effort"
-              class="select-input"
-              v-model="state.testModal.effort"
-              :disabled="state.testModal.testing"
+          <span class="field-label">思考程度</span>
+          <div class="dropdown" @click.stop>
+            <button
+              class="dropdown-trigger"
+              :class="{ open: state.testModal.openDropdown === 'effort' }"
+              type="button"
+              aria-haspopup="listbox"
+              :aria-expanded="state.testModal.openDropdown === 'effort'"
+              :disabled="state.testModal.testing || state.testModal.loadingHistory"
+              @click="toggleDropdown('effort')"
             >
-              <option v-for="option in effortOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <polyline points="6 9 12 15 18 9"></polyline>
-            </svg>
+              <span>{{ formatSelectedEffort }}</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"></polyline>
+              </svg>
+            </button>
+            <div v-if="state.testModal.openDropdown === 'effort'" class="dropdown-menu" role="listbox">
+              <button
+                v-for="option in effortOptions"
+                :key="option.value"
+                class="dropdown-option"
+                :class="{ selected: state.testModal.effort === option.value }"
+                type="button"
+                role="option"
+                :aria-selected="state.testModal.effort === option.value"
+                @click="selectEffort(option.value)"
+              >
+                <span>{{ option.label }}</span>
+                <svg v-if="state.testModal.effort === option.value" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
 
-        <button class="btn-primary" type="submit" :disabled="state.testModal.testing">
+        <button
+          class="btn-primary"
+          type="submit"
+          :title="formatCooldownTip"
+          :disabled="state.testModal.testing || state.testModal.loadingHistory || isCoolingDown"
+        >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <polygon points="5 3 19 12 5 21 5 3"></polygon>
           </svg>
-          <span>{{ state.testModal.testing ? "测试中..." : "开始测试" }}</span>
+          <span>{{ formatTestButtonText }}</span>
         </button>
       </form>
 
@@ -165,7 +211,7 @@
           <span v-if="formatReplyMeta" class="reply-meta">{{ formatReplyMeta }}</span>
         </div>
         <div class="reply-body">
-          <div v-if="state.testModal.testing" class="reply-placeholder">
+          <div v-if="state.testModal.testing || state.testModal.loadingHistory" class="reply-placeholder">
             {{ formatTestPlaceholder }}
           </div>
           <div v-else-if="state.testModal.testError" class="reply-error">

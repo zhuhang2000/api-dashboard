@@ -177,6 +177,10 @@ export const api = {
       return requestJson("/api/quotas/refresh", { method: "POST" });
     },
 
+    getTest(accountId) {
+      return requestJson(`/api/codex/test?accountId=${encodeURIComponent(accountId)}`);
+    },
+
     test({ accountId, model, effort }, { onProgress, signal } = {}) {
       return requestSse("/api/codex/test", {
         body: { accountId, model, effort },

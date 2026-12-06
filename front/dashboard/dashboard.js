@@ -2,7 +2,7 @@
 // DashboardView Component (front/dashboard/dashboard.js)
 // ==========================================================================
 
-import { reactive, computed, onMounted, onUnmounted } from "vue";
+import { reactive, ref, computed, onMounted, onUnmounted } from "vue";
 import { api } from "../api.js";
 import { formatDateTime, loadHtmlText, showToast } from "../common/utils.js";
 
@@ -25,7 +25,9 @@ const EFFORT_OPTIONS = [
   { value: "max", label: "最高" }
 ];
 
+const MODEL_LABELS = Object.fromEntries(MODEL_OPTIONS.map((o) => [o.value, o.label]));
 const EFFORT_LABELS = Object.fromEntries(EFFORT_OPTIONS.map((o) => [o.value, o.label]));
+const TEST_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 
 const FRAGMENT_BASE_CSS = `
   * { box-sizing: border-box; }
@@ -85,6 +87,10 @@ function toAccountView(account) {
 function createTestModal(account = null) {
   return {
     account,
+    prompt: "",
+    loadingHistory: Boolean(account),
+    openDropdown: "",
+    nextAllowedAt: null,
     model: MODEL_OPTIONS[0].value,
     effort: "medium",
     testing: false,
@@ -108,6 +114,9 @@ export const DashboardView = {
       testModal: createTestModal()
     });
 
+    const nowTs = ref(Date.now());
+    let clockTimerId = null;
+    let openSeq = 0;
     let activeTestController = null;
 
     const formatLastRefresh = computed(() => {
@@ -119,7 +128,46 @@ export const DashboardView = {
       return account ? `账号 ${account.id} · 套餐 ${account.planText}` : "";
     });
 
+    const formatSelectedModel = computed(() => {
+      return MODEL_LABELS[state.testModal.model] || state.testModal.model;
+    });
+
+    const formatSelectedEffort = computed(() => {
+      return EFFORT_LABELS[state.testModal.effort] || state.testModal.effort;
+    });
+
+    const cooldownRemainingMs = computed(() => {
+      const next = state.testModal.nextAllowedAt ? Date.parse(state.testModal.nextAllowedAt) : NaN;
+      return Number.isFinite(next) ? Math.max(0, next - nowTs.value) : 0;
+    });
+
+    const isCoolingDown = computed(() => cooldownRemainingMs.value > 0);
+
+    const formatTestButtonText = computed(() => {
+      if (state.testModal.testing) return "测试中...";
+      if (isCoolingDown.value) {
+        const totalMinutes = Math.ceil(cooldownRemainingMs.value / 60000);
+        const hours = Math.floor(totalMinutes / 60);
+        const minutes = totalMinutes % 60;
+        if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m 后可测`;
+        if (hours > 0) return `${hours}h 后可测`;
+        return `${minutes}m 后可测`;
+      }
+      return "开始测试";
+    });
+
+    const formatCooldownTip = computed(() => {
+      if (!isCoolingDown.value) return "开始测试";
+      return `每 2 小时仅允许测试一次，下次可测时间：${formatDateTime(state.testModal.nextAllowedAt)}`;
+    });
+
+    const formatTestPrompt = computed(() => {
+      if (state.testModal.loadingHistory) return "加载中...";
+      return state.testModal.prompt || "暂未配置提示词（请前往安全控制台保存）";
+    });
+
     const formatTestPlaceholder = computed(() => {
+      if (state.testModal.loadingHistory) return "正在读取测试记录...";
       if (!state.testModal.testing) {
         return "选择模型与思考程度后，点击「开始测试」发起真实测试";
       }
@@ -139,6 +187,24 @@ export const DashboardView = {
       emit("open-security");
     }
 
+    function toggleDropdown(name) {
+      state.testModal.openDropdown = state.testModal.openDropdown === name ? "" : name;
+    }
+
+    function closeDropdown() {
+      state.testModal.openDropdown = "";
+    }
+
+    function selectModel(value) {
+      state.testModal.model = value;
+      state.testModal.openDropdown = "";
+    }
+
+    function selectEffort(value) {
+      state.testModal.effort = value;
+      state.testModal.openDropdown = "";
+    }
+
     function abortActiveTest() {
       if (activeTestController) {
         activeTestController.abort();
@@ -146,20 +212,53 @@ export const DashboardView = {
       }
     }
 
-    function openTestModal(account) {
+    async function openTestModal(account) {
       abortActiveTest();
+      nowTs.value = Date.now();
+      const seq = ++openSeq;
       state.testModal = createTestModal(account);
+
+      try {
+        const data = await api.codex.getTest(account.id);
+        if (seq !== openSeq) return;
+        state.testModal.prompt = data?.prompt || data?.result?.prompt || "";
+        state.testModal.nextAllowedAt = data?.nextAllowedAt || null;
+        const saved = data?.result;
+        if (saved?.html) {
+          if (MODEL_OPTIONS.some((m) => m.value === saved.model)) {
+            state.testModal.model = saved.model;
+          }
+          if (EFFORT_OPTIONS.some((e) => e.value === saved.effort)) {
+            state.testModal.effort = saved.effort;
+          }
+          state.testModal.replySrcdoc = buildIframeSrcdoc(saved.html);
+          state.testModal.lastResult = {
+            model: saved.model,
+            effortLabel: EFFORT_LABELS[saved.effort] || saved.effort || "",
+            testedAt: saved.testedAt
+          };
+        }
+      } catch (error) {
+        if (seq !== openSeq) return;
+        showToast(error.message, "error");
+      } finally {
+        if (seq === openSeq) {
+          state.testModal.loadingHistory = false;
+        }
+      }
     }
 
     function closeTestModal() {
+      openSeq += 1;
       abortActiveTest();
       state.testModal = createTestModal();
     }
 
     async function runModelTest() {
       const account = state.testModal.account;
-      if (!account || state.testModal.testing) return;
+      if (!account || state.testModal.testing || state.testModal.loadingHistory || isCoolingDown.value) return;
 
+      closeDropdown();
       abortActiveTest();
       const controller = new AbortController();
       activeTestController = controller;
@@ -183,12 +282,15 @@ export const DashboardView = {
           }
         );
         if (activeTestController !== controller) return;
+        const now = Date.now();
+        nowTs.value = now;
         state.testModal.replySrcdoc = buildIframeSrcdoc(replyText);
         state.testModal.lastResult = {
           model,
           effortLabel: EFFORT_LABELS[effort] || effort,
-          testedAt: new Date().toISOString()
+          testedAt: new Date(now).toISOString()
         };
+        state.testModal.nextAllowedAt = new Date(now + TEST_COOLDOWN_MS).toISOString();
         showToast("测试完成", "success");
       } catch (error) {
         if (error?.name === "AbortError" || activeTestController !== controller) return;
@@ -226,18 +328,26 @@ export const DashboardView = {
     }
 
     function onKeyDown(event) {
-      if (event.key === "Escape" && state.testModal.account) {
-        closeTestModal();
+      if (event.key !== "Escape" || !state.testModal.account) return;
+      if (state.testModal.openDropdown) {
+        closeDropdown();
+        return;
       }
+      closeTestModal();
     }
 
     onMounted(() => {
       window.addEventListener("keydown", onKeyDown);
+      clockTimerId = setInterval(() => {
+        nowTs.value = Date.now();
+      }, 30000);
       loadQuotas().catch((error) => showToast(error.message, "error"));
     });
 
     onUnmounted(() => {
+      openSeq += 1;
       abortActiveTest();
+      if (clockTimerId !== null) clearInterval(clockTimerId);
       window.removeEventListener("keydown", onKeyDown);
     });
 
@@ -245,14 +355,24 @@ export const DashboardView = {
       state,
       modelOptions: MODEL_OPTIONS,
       effortOptions: EFFORT_OPTIONS,
+      isCoolingDown,
       formatLastRefresh,
       formatTestTarget,
+      formatSelectedModel,
+      formatSelectedEffort,
+      formatTestButtonText,
+      formatCooldownTip,
+      formatTestPrompt,
       formatTestPlaceholder,
       formatReplyMeta,
       openSecurity,
       refreshQuotas,
       openTestModal,
       closeTestModal,
+      toggleDropdown,
+      closeDropdown,
+      selectModel,
+      selectEffort,
       runModelTest
     };
   }
