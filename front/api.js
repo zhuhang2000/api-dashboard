@@ -81,11 +81,37 @@ export const api = {
     }
   },
 
+  modelTest: {
+    models(accountId) {
+      return requestJson(`/api/model-test/models?accountId=${encodeURIComponent(accountId)}`);
+    },
+
+    run({ accountId, model, effort }) {
+      return requestJson("/api/model-test/run", {
+        method: "POST",
+        body: JSON.stringify({ accountId, model, effort })
+      });
+    }
+  },
+
   admin: {
     verify(password) {
       return requestJson("/api/admin/verify", {
         method: "POST",
         body: JSON.stringify({ password })
+      });
+    }
+  },
+
+  prompt: {
+    get() {
+      return authRequest("/api/admin/prompt");
+    },
+
+    save(prompt) {
+      return authRequest("/api/admin/prompt", {
+        method: "POST",
+        body: JSON.stringify({ prompt })
       });
     }
   },

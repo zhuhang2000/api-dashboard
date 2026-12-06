@@ -94,7 +94,7 @@
 
     <form class="prompt-form" @submit.prevent="savePrompt">
       <textarea id="task-prompt" class="text-input" rows="2" aria-label="模型提示词" placeholder="输入模型提示词" v-model="state.prompt"></textarea>
-      <button class="btn-primary" type="submit">保存</button>
+      <button class="btn-primary" type="submit" :disabled="state.promptSaving">{{ state.promptSaving ? "保存中..." : "保存" }}</button>
     </form>
 
     <!-- 操作栏 -->

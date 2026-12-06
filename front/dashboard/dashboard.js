@@ -2,25 +2,35 @@
 // DashboardView Component (front/dashboard/dashboard.js)
 // ==========================================================================
 
-import { reactive, computed, onMounted, onUnmounted } from "vue";
+import { reactive, computed, watch, onMounted, onUnmounted } from "vue";
 import { api } from "../api.js";
 import { formatDateTime, loadHtmlText, showToast } from "../common/utils.js";
 
 const template = await loadHtmlText(new URL("./dashboard.html", import.meta.url));
 
-const MODEL_OPTIONS = [
-  { value: "gpt-5.4", label: "gpt-5.4" },
-  { value: "gpt-5.3-codex", label: "gpt-5.3-codex" },
-  { value: "gpt-5.2", label: "gpt-5.2" }
-];
+const EFFORT_LABELS = {
+  none: "不思考",
+  minimal: "极低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "最高"
+};
 
-const EFFORT_OPTIONS = [
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" }
-];
+function toModelView(item) {
+  const id = String(item?.id || "");
+  const efforts = Array.isArray(item?.efforts) ? item.efforts : [];
+  return {
+    value: id,
+    label: item?.displayName && item.displayName !== id ? `${item.displayName} (${id})` : id,
+    efforts: efforts.map((value) => ({
+      value,
+      label: EFFORT_LABELS[value] || value
+    }))
+  };
+}
 
-const EFFORT_LABELS = Object.fromEntries(EFFORT_OPTIONS.map((o) => [o.value, o.label]));
 const BLOCKED_HTML_TAGS = "script, style, iframe, object, embed, form, meta, base, link";
 const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction"]);
 
@@ -61,47 +71,6 @@ function sanitizeHtml(rawHtml) {
   return doc.body.innerHTML;
 }
 
-function escapeHtml(text) {
-  return String(text)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
-function buildMockReplyHtml({ account, model, effort, effortLabel }) {
-  const safeId = escapeHtml(account.id);
-  const safePlan = escapeHtml(account.planText);
-  const safeModel = escapeHtml(model);
-  const safeEffort = escapeHtml(effortLabel);
-  const quotaText = account.windows.length
-    ? account.windows.map((w) => `${escapeHtml(w.label)} ${escapeHtml(w.percent)}%`).join(" / ")
-    : "暂无窗口数据";
-  const payloadJson = escapeHtml(
-    JSON.stringify({ accountId: account.id, model, reasoningEffort: effort, status: "ok" }, null, 2)
-  );
-
-  return [
-    "<h4>模型连通性测试响应</h4>",
-    `<p>已基于账号 <code>${safeId}</code>（套餐 <strong>${safePlan}</strong>）生成前端模拟 HTML 回复，请求配置如下：</p>`,
-    "<table>",
-    "<thead><tr><th>测试项</th><th>当前配置</th><th>说明</th></tr></thead>",
-    "<tbody>",
-    `<tr><td>模型</td><td><code>${safeModel}</code></td><td>已匹配所选模型规格</td></tr>`,
-    `<tr><td>思考程度</td><td><strong>${safeEffort}</strong></td><td>推理深度参数已应用</td></tr>`,
-    `<tr><td>当前剩余额度</td><td>${quotaText}</td><td>来自当前卡片快照</td></tr>`,
-    "</tbody>",
-    "</table>",
-    "<ul>",
-    "<li>渲染方式：HTML 片段经过安全过滤后在弹窗容器内直接排版渲染</li>",
-    "<li>安全策略：已自动剔除脚本标签、内联事件与危险协议链接</li>",
-    "</ul>",
-    `<pre><code>${payloadJson}</code></pre>`,
-    "<blockquote>提示：当前仅实现前端交互与 HTML 渲染逻辑，尚未接入真实后端推理接口。</blockquote>"
-  ].join("");
-}
-
 // --------------------------------------------------------------------------
 // 数据转换：接口账户数据 → 模板直接可用的展示数据
 // （额度分级 level 由后端统一判定，这里只做展示文本转换）
@@ -136,15 +105,18 @@ export const DashboardView = {
       refreshing: false,
       testModal: {
         account: null,
-        model: MODEL_OPTIONS[0].value,
-        effort: "medium",
+        models: [],
+        modelsLoading: false,
+        modelsError: "",
+        model: "",
+        effort: "",
         testing: false,
         replyHtml: "",
         lastResult: null
       }
     });
 
-    let testTimerId = null;
+    let modalReqId = 0;
 
     const formatLastRefresh = computed(() => {
       return state.refreshedAt ? `上次刷新 ${formatDateTime(state.refreshedAt)}` : "未刷新";
@@ -155,60 +127,118 @@ export const DashboardView = {
       return account ? `账号 ${account.id} · 套餐 ${account.planText}` : "";
     });
 
+    const currentEffortOptions = computed(() => {
+      const selected = state.testModal.models.find((m) => m.value === state.testModal.model);
+      return selected ? selected.efforts : [];
+    });
+
+    const canRunTest = computed(() => {
+      return Boolean(
+        state.testModal.account &&
+        !state.testModal.modelsLoading &&
+        !state.testModal.testing &&
+        state.testModal.model
+      );
+    });
+
+    const formatTestPlaceholder = computed(() => {
+      if (state.testModal.modelsLoading) return "正在加载可用模型与思考等级...";
+      if (state.testModal.modelsError) return `模型列表加载失败：${state.testModal.modelsError}`;
+      if (!state.testModal.models.length) return "当前账号暂无可用于文本测试的模型";
+      if (state.testModal.testing) return "正在调用模型生成回复...";
+      return "选择模型与思考程度后，点击「开始测试」发起真实测试";
+    });
+
     const formatReplyMeta = computed(() => {
       const result = state.testModal.lastResult;
       if (!result) return "";
-      return `${result.model} · 思考程度：${result.effortLabel} · ${formatDateTime(result.testedAt, { includeSeconds: true })}`;
+      const effortPart = result.effortLabel ? ` · 思考程度：${result.effortLabel}` : "";
+      return `${result.model}${effortPart} · ${formatDateTime(result.testedAt, { includeSeconds: true })}`;
     });
 
     function openSecurity() {
       emit("open-security");
     }
 
-    function clearTestTimer() {
-      if (testTimerId !== null) {
-        clearTimeout(testTimerId);
-        testTimerId = null;
+    function syncEffortForSelectedModel() {
+      const options = currentEffortOptions.value;
+      if (!options.length) {
+        state.testModal.effort = "";
+        return;
       }
+      if (options.some((o) => o.value === state.testModal.effort)) return;
+      const preferred = options.find((o) => o.value === "medium") || options[0];
+      state.testModal.effort = preferred.value;
     }
 
-    function openTestModal(account) {
-      clearTestTimer();
+    watch(() => state.testModal.model, syncEffortForSelectedModel);
+
+    async function openTestModal(account) {
+      const reqId = ++modalReqId;
       state.testModal.account = account;
+      state.testModal.models = [];
+      state.testModal.modelsLoading = true;
+      state.testModal.modelsError = "";
+      state.testModal.model = "";
+      state.testModal.effort = "";
       state.testModal.testing = false;
       state.testModal.replyHtml = "";
       state.testModal.lastResult = null;
+
+      try {
+        const payload = await api.modelTest.models(account.id);
+        if (reqId !== modalReqId) return;
+        const models = (payload?.models || []).map(toModelView);
+        state.testModal.models = models;
+        if (models.length) {
+          state.testModal.model = models[0].value;
+          syncEffortForSelectedModel();
+        }
+      } catch (error) {
+        if (reqId !== modalReqId) return;
+        state.testModal.modelsError = error.message;
+        showToast(error.message, "error");
+      } finally {
+        if (reqId === modalReqId) {
+          state.testModal.modelsLoading = false;
+        }
+      }
     }
 
     function closeTestModal() {
-      clearTestTimer();
+      modalReqId += 1;
       state.testModal.testing = false;
+      state.testModal.modelsLoading = false;
       state.testModal.account = null;
     }
 
-    function runModelTest() {
+    async function runModelTest() {
       const account = state.testModal.account;
-      if (!account || state.testModal.testing) return;
+      if (!account || !canRunTest.value) return;
 
+      const reqId = modalReqId;
       const model = state.testModal.model;
       const effort = state.testModal.effort;
-      const effortLabel = EFFORT_LABELS[effort] || effort;
-
-      clearTestTimer();
       state.testModal.testing = true;
-      testTimerId = setTimeout(() => {
-        testTimerId = null;
-        if (state.testModal.account?.id !== account.id) return;
-        const rawHtml = buildMockReplyHtml({ account, model, effort, effortLabel });
-        state.testModal.replyHtml = sanitizeHtml(rawHtml);
+
+      try {
+        const payload = await api.modelTest.run({ accountId: account.id, model, effort });
+        if (reqId !== modalReqId) return;
+        state.testModal.replyHtml = sanitizeHtml(payload?.html || "");
         state.testModal.lastResult = {
-          model,
-          effortLabel,
-          testedAt: new Date().toISOString()
+          model: payload?.model || model,
+          effortLabel: payload?.effort ? (EFFORT_LABELS[payload.effort] || payload.effort) : "",
+          testedAt: payload?.testedAt || new Date().toISOString()
         };
-        state.testModal.testing = false;
         showToast("测试完成", "success");
-      }, 500);
+      } catch (error) {
+        if (reqId !== modalReqId) return;
+        showToast(error.message, "error");
+      } finally {
+        if (reqId === modalReqId) {
+          state.testModal.testing = false;
+        }
+      }
     }
 
     // 拉取额度数据；失败时抛出，由调用方提示
@@ -245,16 +275,17 @@ export const DashboardView = {
     });
 
     onUnmounted(() => {
-      clearTestTimer();
+      modalReqId += 1;
       window.removeEventListener("keydown", onKeyDown);
     });
 
     return {
       state,
-      modelOptions: MODEL_OPTIONS,
-      effortOptions: EFFORT_OPTIONS,
+      currentEffortOptions,
+      canRunTest,
       formatLastRefresh,
       formatTestTarget,
+      formatTestPlaceholder,
       formatReplyMeta,
       openSecurity,
       refreshQuotas,
