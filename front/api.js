@@ -58,6 +58,87 @@ async function requestJson(path, { token, ...options } = {}) {
 }
 
 /**
+ * 解析流式 SSE 响应（支持 status 进度事件、error 错误事件与最终 result 结果事件）
+ */
+async function requestSse(path, { method = "POST", body, onStatus, signal } = {}) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal
+    });
+  } catch (error) {
+    if (error?.name === "AbortError") throw error;
+    throw new Error("网络连接失败，请检查网络后重试");
+  }
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    const error = new Error(payload?.error || `请求失败（HTTP ${response.status}）`);
+    error.code = payload?.code;
+    error.status = response.status;
+    throw error;
+  }
+
+  if (!response.body) {
+    throw new Error("当前浏览器不支持流式响应读取");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResult = null;
+
+  const processBlock = (block) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (!dataLines.length) return;
+    const data = JSON.parse(dataLines.join("\n"));
+    if (eventName === "status") {
+      onStatus?.(data);
+    } else if (eventName === "error") {
+      throw new Error(data?.error || "模型调用失败");
+    } else if (eventName === "result") {
+      finalResult = data;
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      if (block.trim()) processBlock(block);
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const block of buffer.split(/\r?\n\r?\n/)) {
+      if (block.trim()) processBlock(block);
+    }
+  }
+
+  if (!finalResult) {
+    throw new Error("模型响应连接意外中断");
+  }
+  return finalResult;
+}
+
+/**
  * 受保护接口请求封装（自动附加 Bearer Token；401 时清除凭证并记录失效原因）
  */
 async function authRequest(path, options = {}) {
@@ -86,10 +167,11 @@ export const api = {
       return requestJson(`/api/model-test/models?accountId=${encodeURIComponent(accountId)}`);
     },
 
-    run({ accountId, model, effort }) {
-      return requestJson("/api/model-test/run", {
-        method: "POST",
-        body: JSON.stringify({ accountId, model, effort })
+    run({ accountId, model, effort }, { onStatus, signal } = {}) {
+      return requestSse("/api/model-test/run", {
+        body: { accountId, model, effort },
+        onStatus,
+        signal
       });
     }
   },

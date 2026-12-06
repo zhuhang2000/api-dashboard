@@ -171,7 +171,16 @@
           <div v-if="state.testModal.testing || state.testModal.modelsLoading" class="reply-placeholder">
             {{ formatTestPlaceholder }}
           </div>
-          <div v-else-if="state.testModal.replyHtml" class="reply-html" v-html="state.testModal.replyHtml"></div>
+          <div v-else-if="state.testModal.testError" class="reply-error">
+            <div class="error-box">{{ state.testModal.testError }}</div>
+          </div>
+          <iframe
+            v-else-if="state.testModal.replySrcdoc"
+            class="reply-frame"
+            sandbox="allow-scripts"
+            :srcdoc="state.testModal.replySrcdoc"
+            title="模型回复内容"
+          ></iframe>
           <div v-else class="reply-placeholder">{{ formatTestPlaceholder }}</div>
         </div>
       </section>

@@ -31,44 +31,33 @@ function toModelView(item) {
   };
 }
 
-const BLOCKED_HTML_TAGS = "script, style, iframe, object, embed, form, meta, base, link";
-const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction"]);
-
-function isUnsafeUrl(value) {
-  const normalized = value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
-  return (
-    normalized.startsWith("javascript:") ||
-    normalized.startsWith("vbscript:") ||
-    normalized.startsWith("data:text/html")
-  );
-}
+const FRAGMENT_BASE_CSS = `
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 13px; line-height: 1.65; color: #1f2937; background: #ffffff; word-break: break-word; }
+  body > :first-child { margin-top: 0; }
+  body > :last-child { margin-bottom: 0; }
+  h1, h2, h3, h4 { margin: 14px 0 8px; font-weight: 600; color: #111827; line-height: 1.35; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 20px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; padding: 2px 6px; border-radius: 4px; background: #f3f4f6; color: #111827; }
+  pre { margin: 10px 0; padding: 12px 14px; border-radius: 8px; background: #f9fafb; border: 1px solid #e5e7eb; overflow-x: auto; }
+  pre code { padding: 0; background: transparent; }
+  blockquote { margin: 10px 0; padding: 8px 12px; border-left: 3px solid #4f46e5; background: #eef2ff; color: #374151; border-radius: 0 6px 6px 0; }
+  table { width: 100%; margin: 10px 0; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 8px 10px; border: 1px solid #e5e7eb; }
+  th { background: #f9fafb; font-weight: 600; color: #374151; }
+  a { color: #4f46e5; }
+`;
 
 /**
- * 过滤潜在危险标签与属性，确保模型返回的 HTML 片段可安全渲染
+ * 构建沙箱 iframe srcdoc：完整 HTML 文档直接渲染以保留样式与动画，片段补充基础排版样式
  */
-function sanitizeHtml(rawHtml) {
-  const doc = new DOMParser().parseFromString(String(rawHtml || ""), "text/html");
-  for (const node of doc.body.querySelectorAll(BLOCKED_HTML_TAGS)) {
-    node.remove();
+function buildIframeSrcdoc(rawHtml) {
+  const html = String(rawHtml || "").trim();
+  if (/<!doctype|<html\b/i.test(html)) {
+    return html;
   }
-  for (const el of doc.body.querySelectorAll("*")) {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      const value = attr.value;
-      if (name.startsWith("on") || name === "srcdoc") {
-        el.removeAttribute(attr.name);
-      } else if (URL_ATTRS.has(name) && isUnsafeUrl(value)) {
-        el.removeAttribute(attr.name);
-      } else if (name === "style" && /expression\s*\(|javascript:/i.test(value)) {
-        el.removeAttribute(attr.name);
-      }
-    }
-    if (el.tagName === "A" && el.hasAttribute("href")) {
-      el.setAttribute("target", "_blank");
-      el.setAttribute("rel", "noopener noreferrer");
-    }
-  }
-  return doc.body.innerHTML;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>${FRAGMENT_BASE_CSS}</style></head><body>${html}</body></html>`;
 }
 
 // --------------------------------------------------------------------------
@@ -111,12 +100,15 @@ export const DashboardView = {
         model: "",
         effort: "",
         testing: false,
-        replyHtml: "",
+        streamStatus: "",
+        testError: "",
+        replySrcdoc: "",
         lastResult: null
       }
     });
 
     let modalReqId = 0;
+    let activeTestController = null;
 
     const formatLastRefresh = computed(() => {
       return state.refreshedAt ? `上次刷新 ${formatDateTime(state.refreshedAt)}` : "未刷新";
@@ -145,7 +137,7 @@ export const DashboardView = {
       if (state.testModal.modelsLoading) return "正在加载可用模型与思考等级...";
       if (state.testModal.modelsError) return `模型列表加载失败：${state.testModal.modelsError}`;
       if (!state.testModal.models.length) return "当前账号暂无可用于文本测试的模型";
-      if (state.testModal.testing) return "正在调用模型生成回复...";
+      if (state.testModal.testing) return state.testModal.streamStatus || "正在调用模型生成回复...";
       return "选择模型与思考程度后，点击「开始测试」发起真实测试";
     });
 
@@ -173,7 +165,15 @@ export const DashboardView = {
 
     watch(() => state.testModal.model, syncEffortForSelectedModel);
 
+    function abortActiveTest() {
+      if (activeTestController) {
+        activeTestController.abort();
+        activeTestController = null;
+      }
+    }
+
     async function openTestModal(account) {
+      abortActiveTest();
       const reqId = ++modalReqId;
       state.testModal.account = account;
       state.testModal.models = [];
@@ -182,7 +182,9 @@ export const DashboardView = {
       state.testModal.model = "";
       state.testModal.effort = "";
       state.testModal.testing = false;
-      state.testModal.replyHtml = "";
+      state.testModal.streamStatus = "";
+      state.testModal.testError = "";
+      state.testModal.replySrcdoc = "";
       state.testModal.lastResult = null;
 
       try {
@@ -206,9 +208,11 @@ export const DashboardView = {
     }
 
     function closeTestModal() {
+      abortActiveTest();
       modalReqId += 1;
       state.testModal.testing = false;
       state.testModal.modelsLoading = false;
+      state.testModal.streamStatus = "";
       state.testModal.account = null;
     }
 
@@ -216,15 +220,37 @@ export const DashboardView = {
       const account = state.testModal.account;
       if (!account || !canRunTest.value) return;
 
+      abortActiveTest();
+      const controller = new AbortController();
+      activeTestController = controller;
       const reqId = modalReqId;
       const model = state.testModal.model;
       const effort = state.testModal.effort;
+
       state.testModal.testing = true;
+      state.testModal.testError = "";
+      state.testModal.streamStatus = "正在连接模型服务...";
 
       try {
-        const payload = await api.modelTest.run({ accountId: account.id, model, effort });
+        const payload = await api.modelTest.run(
+          { accountId: account.id, model, effort },
+          {
+            signal: controller.signal,
+            onStatus(status) {
+              if (reqId !== modalReqId) return;
+              if (status?.stage === "thinking") {
+                state.testModal.streamStatus = "模型正在思考中，请稍候...";
+              } else if (status?.stage === "generating") {
+                const chars = Number(status.chars || 0);
+                state.testModal.streamStatus = chars > 0
+                  ? `正在接收模型回复（已生成 ${chars} 字符）...`
+                  : "正在接收模型回复...";
+              }
+            }
+          }
+        );
         if (reqId !== modalReqId) return;
-        state.testModal.replyHtml = sanitizeHtml(payload?.html || "");
+        state.testModal.replySrcdoc = buildIframeSrcdoc(payload?.html || "");
         state.testModal.lastResult = {
           model: payload?.model || model,
           effortLabel: payload?.effort ? (EFFORT_LABELS[payload.effort] || payload.effort) : "",
@@ -232,11 +258,16 @@ export const DashboardView = {
         };
         showToast("测试完成", "success");
       } catch (error) {
-        if (reqId !== modalReqId) return;
+        if (error?.name === "AbortError" || reqId !== modalReqId) return;
+        state.testModal.testError = error.message;
         showToast(error.message, "error");
       } finally {
+        if (activeTestController === controller) {
+          activeTestController = null;
+        }
         if (reqId === modalReqId) {
           state.testModal.testing = false;
+          state.testModal.streamStatus = "";
         }
       }
     }
@@ -275,6 +306,7 @@ export const DashboardView = {
     });
 
     onUnmounted(() => {
+      abortActiveTest();
       modalReqId += 1;
       window.removeEventListener("keydown", onKeyDown);
     });
