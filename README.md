@@ -49,11 +49,9 @@
 │   │   └── static.mjs                # 前端静态资源托管
 │   └── services/
 │       ├── admin-auth.mjs            # 控制台登录、Bearer 鉴权与防暴力破解
-│       ├── codex-quota.mjs           # Codex 账号与额度查询
-│       ├── cpa.mjs                   # CPA 代理请求封装与 Codex 账号发现
+│       ├── codex.mjs                 # Codex 额度查询与基于保存提示词的流式模型测试
 │       ├── fail2ban.mjs              # fail2ban-client 命令封装
 │       ├── ip-stats.mjs              # 日志 IP 频次统计脚本调用与结果解析
-│       ├── model-test.mjs            # 真实可用模型获取与 Responses 模型测试
 │       └── prompt.mjs                # 管理员模型测试提示词持久化读写
 └── front/                            # 前端（Vue 3 原生 ESM，免构建）
     ├── index.html                    # 宿主页面（importmap + 样式入口）
@@ -109,8 +107,7 @@ MANAGEMENT_KEY=your-management-key
 | 接口路径 | 方法 | 鉴权要求 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `/api/quotas/refresh` | `POST` | 无 | 刷新所有 Codex 账号额度 |
-| `/api/model-test/models` | `GET` | 无 | 获取指定 Codex 账号真实可用模型及思考等级 (`?accountId=...`) |
-| `/api/model-test/run` | `POST` | 无 | 使用管理员保存的提示词执行真实模型测试并返回 HTML 回复 |
+| `/api/codex/test` | `POST` | 无 | 使用管理员保存的提示词流式调用模型并返回 SSE 响应 |
 | `/api/admin/verify` | `POST` | 密码校验 | 验证管理员密码（输错 5 次自动触发 IP 封禁） |
 | `/api/admin/prompt` | `GET` | `Bearer Token` | 读取管理员保存的模型测试提示词 |
 | `/api/admin/prompt` | `POST` | `Bearer Token` | 保存模型测试提示词 (`{ "prompt": "..." }`) |

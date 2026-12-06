@@ -10,33 +10,6 @@ const accounts = [
   { id: "demo-03", plan: "free", used5h: 100, usedWeek: 100 }
 ];
 
-const previewModels = [
-  {
-    id: "gpt-6.2-astra",
-    display_name: "GPT 6.2 Astra",
-    supportedOutputModalities: ["text"],
-    thinking: { levels: ["low", "medium", "high", "xhigh", "max"] }
-  },
-  {
-    id: "gpt-6.1-sol",
-    display_name: "GPT 6.1 Sol",
-    supportedOutputModalities: ["text"],
-    thinking: { levels: ["low", "medium", "high", "xhigh", "max"] }
-  },
-  {
-    id: "codex-auto-review",
-    display_name: "Codex Auto Review",
-    supportedOutputModalities: ["text"],
-    thinking: { levels: ["low", "medium", "high", "xhigh"] }
-  },
-  {
-    id: "gpt-image-2.6",
-    display_name: "GPT Image 2.6",
-    supportedOutputModalities: null,
-    thinking: null
-  }
-];
-
 function escapeHtml(text) {
   return String(text)
     .replaceAll("&", "&amp;")
@@ -73,18 +46,6 @@ http.createServer(async (req, res) => {
         plan_type: plan
       }));
       return jsonResponse(res, 200, { files });
-    }
-    if (req.method === "GET" && pathname === "/v0/management/auth-files/models") {
-      const models = previewModels.map(({ id, display_name }) => ({
-        id,
-        display_name,
-        owned_by: "openai",
-        type: "openai"
-      }));
-      return jsonResponse(res, 200, { models });
-    }
-    if (req.method === "GET" && pathname === "/v0/management/model-definitions/codex") {
-      return jsonResponse(res, 200, { channel: "codex", models: previewModels });
     }
     if (req.method === "GET" && pathname === "/v0/management/auth-files/download") {
       const name = reqUrl.searchParams.get("name") || "";
@@ -173,8 +134,7 @@ http.createServer(async (req, res) => {
     }
     if (
       pathname === "/api/quotas/refresh" ||
-      pathname === "/api/model-test/models" ||
-      pathname === "/api/model-test/run" ||
+      pathname === "/api/codex/test" ||
       pathname === "/api/admin/verify" ||
       pathname === "/api/admin/prompt"
     ) {
