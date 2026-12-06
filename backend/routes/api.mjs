@@ -3,22 +3,14 @@ import * as adminAuth from "../services/admin-auth.mjs";
 import * as fail2ban from "../services/fail2ban.mjs";
 import * as ipStats from "../services/ip-stats.mjs";
 import * as prompt from "../services/prompt.mjs";
-import * as modelTest from "../services/model-test.mjs";
-import { refreshQuotas } from "../services/codex-quota.mjs";
+import * as codex from "../services/codex.mjs";
 
-// 全部接口清单："方法 路径" → handler(req)
+// 全部接口清单："方法 路径" → handler(req, res)
 // /api/admin/* 除 verify 外统一在 handleApi 中校验 Bearer Token，handler 内无需再处理鉴权
 const routes = {
   // Codex 额度与模型测试
-  "POST /api/quotas/refresh": () => refreshQuotas(),
-  "GET /api/model-test/models": (req) => {
-    const accountId = new URL(req.url, "http://localhost").searchParams.get("accountId");
-    return modelTest.models(accountId);
-  },
-  "POST /api/model-test/run": async (req, res) => {
-    const body = await readJsonBody(req);
-    return modelTest.run(body, req, res);
-  },
+  "POST /api/quotas/refresh": () => codex.refreshQuotas(),
+  "POST /api/codex/test": async (req, res) => codex.test(await readJsonBody(req), res),
 
   // 控制台登录
   "POST /api/admin/verify": async (req) => {
