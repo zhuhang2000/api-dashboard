@@ -120,11 +120,9 @@
               id="test-model"
               class="select-input"
               v-model="state.testModal.model"
-              :disabled="state.testModal.modelsLoading || state.testModal.testing || !state.testModal.models.length"
+              :disabled="state.testModal.testing"
             >
-              <option v-if="state.testModal.modelsLoading" value="">加载模型中...</option>
-              <option v-else-if="!state.testModal.models.length" value="">暂无可用模型</option>
-              <option v-for="option in state.testModal.models" :key="option.value" :value="option.value">
+              <option v-for="option in modelOptions" :key="option.value" :value="option.value">
                 {{ option.label }}
               </option>
             </select>
@@ -141,10 +139,9 @@
               id="test-effort"
               class="select-input"
               v-model="state.testModal.effort"
-              :disabled="state.testModal.modelsLoading || state.testModal.testing || !currentEffortOptions.length"
+              :disabled="state.testModal.testing"
             >
-              <option v-if="!currentEffortOptions.length" value="">默认</option>
-              <option v-for="option in currentEffortOptions" :key="option.value" :value="option.value">
+              <option v-for="option in effortOptions" :key="option.value" :value="option.value">
                 {{ option.label }}
               </option>
             </select>
@@ -154,7 +151,7 @@
           </div>
         </div>
 
-        <button class="btn-primary" type="submit" :disabled="!canRunTest">
+        <button class="btn-primary" type="submit" :disabled="state.testModal.testing">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <polygon points="5 3 19 12 5 21 5 3"></polygon>
           </svg>
@@ -168,7 +165,7 @@
           <span v-if="formatReplyMeta" class="reply-meta">{{ formatReplyMeta }}</span>
         </div>
         <div class="reply-body">
-          <div v-if="state.testModal.testing || state.testModal.modelsLoading" class="reply-placeholder">
+          <div v-if="state.testModal.testing" class="reply-placeholder">
             {{ formatTestPlaceholder }}
           </div>
           <div v-else-if="state.testModal.testError" class="reply-error">

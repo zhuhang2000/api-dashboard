@@ -28,6 +28,15 @@ export function logout(expiredReason = "") {
   sessionStorage.removeItem(TOKEN_STORAGE_KEY);
 }
 
+async function checkResponse(response) {
+  if (response.ok) return;
+  const payload = await response.json().catch(() => null);
+  const error = new Error(payload?.error || `请求失败（HTTP ${response.status}）`);
+  error.code = payload?.code;
+  error.status = response.status;
+  throw error;
+}
+
 /**
  * 统一的 JSON API 请求封装：成功返回响应数据；失败抛出 Error，message 为可直接展示的中文提示
  * @param {string} path API 路由路径
@@ -47,20 +56,28 @@ async function requestJson(path, { token, ...options } = {}) {
     throw new Error("网络连接失败，请检查网络后重试");
   }
 
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = new Error(payload?.error || `请求失败（HTTP ${response.status}）`);
-    error.code = payload?.code;
-    error.status = response.status;
-    throw error;
+  await checkResponse(response);
+  return response.json().catch(() => null);
+}
+
+function extractOutputText(output) {
+  if (!Array.isArray(output)) return "";
+  const parts = [];
+  for (const item of output) {
+    if (item?.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const block of item.content) {
+      if ((block?.type === "output_text" || typeof block?.text === "string") && block.text) {
+        parts.push(block.text);
+      }
+    }
   }
-  return payload;
+  return parts.join("");
 }
 
 /**
- * 解析流式 SSE 响应（支持 status 进度事件、error 错误事件与最终 result 结果事件）
+ * 解析上游透传的标准 Responses SSE 流并返回完整回复文本
  */
-async function requestSse(path, { method = "POST", body, onStatus, signal } = {}) {
+async function requestSse(path, { method = "POST", body, onProgress, signal } = {}) {
   let response;
   try {
     response = await fetch(path, {
@@ -74,14 +91,7 @@ async function requestSse(path, { method = "POST", body, onStatus, signal } = {}
     throw new Error("网络连接失败，请检查网络后重试");
   }
 
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    const error = new Error(payload?.error || `请求失败（HTTP ${response.status}）`);
-    error.code = payload?.code;
-    error.status = response.status;
-    throw error;
-  }
-
+  await checkResponse(response);
   if (!response.body) {
     throw new Error("当前浏览器不支持流式响应读取");
   }
@@ -89,28 +99,37 @@ async function requestSse(path, { method = "POST", body, onStatus, signal } = {}
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let finalResult = null;
+  let completedText = "";
+  const doneTexts = [];
+  let deltaText = "";
 
-  const processBlock = (block) => {
-    const lines = block.split(/\r?\n/);
-    let eventName = "message";
-    const dataLines = [];
-    for (const line of lines) {
-      if (!line || line.startsWith(":")) continue;
-      if (line.startsWith("event:")) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) return;
+    const payloadText = line.slice(5).trim();
+    if (!payloadText || payloadText === "[DONE]") return;
+
+    let evt;
+    try {
+      evt = JSON.parse(payloadText);
+    } catch {
+      return;
     }
-    if (!dataLines.length) return;
-    const data = JSON.parse(dataLines.join("\n"));
-    if (eventName === "status") {
-      onStatus?.(data);
-    } else if (eventName === "error") {
-      throw new Error(data?.error || "模型调用失败");
-    } else if (eventName === "result") {
-      finalResult = data;
+
+    if (evt?.type === "error") {
+      throw new Error(evt.error?.message || evt.message || "模型返回错误");
+    }
+    if (evt?.type === "response.failed") {
+      throw new Error(evt.response?.error?.message || evt.message || "模型生成失败");
+    }
+    if (evt?.type === "response.output_text.delta" && typeof evt.delta === "string") {
+      deltaText += evt.delta;
+      onProgress?.(deltaText.length);
+    } else if (evt?.type === "response.output_text.done" && typeof evt.text === "string") {
+      doneTexts.push(evt.text);
+    } else if (evt?.type === "response.completed" || evt?.type === "response.done") {
+      const text = extractOutputText(evt.response?.output);
+      if (text) completedText = text;
     }
   };
 
@@ -118,24 +137,21 @@ async function requestSse(path, { method = "POST", body, onStatus, signal } = {}
     const { value, done } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split(/\r?\n\r?\n/);
-    buffer = blocks.pop() ?? "";
-    for (const block of blocks) {
-      if (block.trim()) processBlock(block);
-    }
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) processLine(line);
   }
 
   buffer += decoder.decode();
   if (buffer.trim()) {
-    for (const block of buffer.split(/\r?\n\r?\n/)) {
-      if (block.trim()) processBlock(block);
-    }
+    for (const line of buffer.split(/\r?\n/)) processLine(line);
   }
 
-  if (!finalResult) {
-    throw new Error("模型响应连接意外中断");
+  const finalText = (completedText || doneTexts.join("\n") || deltaText).trim();
+  if (!finalText) {
+    throw new Error("模型未返回有效回复内容");
   }
-  return finalResult;
+  return finalText;
 }
 
 /**
@@ -153,24 +169,18 @@ async function authRequest(path, options = {}) {
 }
 
 /**
- * 统一后端 API 客户端：分组与后端服务一一对应（quotas / admin / fail2ban / ipStats）
+ * 统一后端 API 客户端：分组与后端服务一一对应（codex / admin / prompt / fail2ban / ipStats）
  */
 export const api = {
-  quotas: {
-    refresh() {
+  codex: {
+    refreshQuotas() {
       return requestJson("/api/quotas/refresh", { method: "POST" });
-    }
-  },
-
-  modelTest: {
-    models(accountId) {
-      return requestJson(`/api/model-test/models?accountId=${encodeURIComponent(accountId)}`);
     },
 
-    run({ accountId, model, effort }, { onStatus, signal } = {}) {
-      return requestSse("/api/model-test/run", {
+    test({ accountId, model, effort }, { onProgress, signal } = {}) {
+      return requestSse("/api/codex/test", {
         body: { accountId, model, effort },
-        onStatus,
+        onProgress,
         signal
       });
     }

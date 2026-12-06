@@ -2,34 +2,30 @@
 // DashboardView Component (front/dashboard/dashboard.js)
 // ==========================================================================
 
-import { reactive, computed, watch, onMounted, onUnmounted } from "vue";
+import { reactive, computed, onMounted, onUnmounted } from "vue";
 import { api } from "../api.js";
 import { formatDateTime, loadHtmlText, showToast } from "../common/utils.js";
 
 const template = await loadHtmlText(new URL("./dashboard.html", import.meta.url));
 
-const EFFORT_LABELS = {
-  none: "不思考",
-  minimal: "极低",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "超高",
-  max: "最高"
-};
+const MODEL_OPTIONS = [
+  { value: "gpt-6.2-astra", label: "GPT 6.2 Astra" },
+  { value: "gpt-6.2-sol", label: "GPT 6.2 Sol" },
+  { value: "gpt-6.1-sol", label: "GPT 6.1 Sol" },
+  { value: "gpt-6.1-terra", label: "GPT 6.1 Terra" },
+  { value: "gpt-6-astra", label: "GPT 6.0 Astra" },
+  { value: "gpt-5.6-sol", label: "GPT 5.6 Sol" }
+];
 
-function toModelView(item) {
-  const id = String(item?.id || "");
-  const efforts = Array.isArray(item?.efforts) ? item.efforts : [];
-  return {
-    value: id,
-    label: item?.displayName && item.displayName !== id ? `${item.displayName} (${id})` : id,
-    efforts: efforts.map((value) => ({
-      value,
-      label: EFFORT_LABELS[value] || value
-    }))
-  };
-}
+const EFFORT_OPTIONS = [
+  { value: "low", label: "低" },
+  { value: "medium", label: "中" },
+  { value: "high", label: "高" },
+  { value: "xhigh", label: "超高" },
+  { value: "max", label: "最高" }
+];
+
+const EFFORT_LABELS = Object.fromEntries(EFFORT_OPTIONS.map((o) => [o.value, o.label]));
 
 const FRAGMENT_BASE_CSS = `
   * { box-sizing: border-box; }
@@ -53,7 +49,11 @@ const FRAGMENT_BASE_CSS = `
  * 构建沙箱 iframe srcdoc：完整 HTML 文档直接渲染以保留样式与动画，片段补充基础排版样式
  */
 function buildIframeSrcdoc(rawHtml) {
-  const html = String(rawHtml || "").trim();
+  let html = String(rawHtml || "").trim();
+  const fenced = html.match(/^```(?:html|xml|svg)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i);
+  if (fenced) {
+    html = fenced[1].trim();
+  }
   if (/<!doctype|<html\b/i.test(html)) {
     return html;
   }
@@ -82,6 +82,19 @@ function toAccountView(account) {
   };
 }
 
+function createTestModal(account = null) {
+  return {
+    account,
+    model: MODEL_OPTIONS[0].value,
+    effort: "medium",
+    testing: false,
+    streamChars: 0,
+    testError: "",
+    replySrcdoc: "",
+    lastResult: null
+  };
+}
+
 export const DashboardView = {
   name: "DashboardView",
   template,
@@ -92,22 +105,9 @@ export const DashboardView = {
       summary: { total: 0, ready: 0, low: 0, danger: 0, exhausted: 0, error: 0 },
       refreshedAt: null,
       refreshing: false,
-      testModal: {
-        account: null,
-        models: [],
-        modelsLoading: false,
-        modelsError: "",
-        model: "",
-        effort: "",
-        testing: false,
-        streamStatus: "",
-        testError: "",
-        replySrcdoc: "",
-        lastResult: null
-      }
+      testModal: createTestModal()
     });
 
-    let modalReqId = 0;
     let activeTestController = null;
 
     const formatLastRefresh = computed(() => {
@@ -119,26 +119,13 @@ export const DashboardView = {
       return account ? `账号 ${account.id} · 套餐 ${account.planText}` : "";
     });
 
-    const currentEffortOptions = computed(() => {
-      const selected = state.testModal.models.find((m) => m.value === state.testModal.model);
-      return selected ? selected.efforts : [];
-    });
-
-    const canRunTest = computed(() => {
-      return Boolean(
-        state.testModal.account &&
-        !state.testModal.modelsLoading &&
-        !state.testModal.testing &&
-        state.testModal.model
-      );
-    });
-
     const formatTestPlaceholder = computed(() => {
-      if (state.testModal.modelsLoading) return "正在加载可用模型与思考等级...";
-      if (state.testModal.modelsError) return `模型列表加载失败：${state.testModal.modelsError}`;
-      if (!state.testModal.models.length) return "当前账号暂无可用于文本测试的模型";
-      if (state.testModal.testing) return state.testModal.streamStatus || "正在调用模型生成回复...";
-      return "选择模型与思考程度后，点击「开始测试」发起真实测试";
+      if (!state.testModal.testing) {
+        return "选择模型与思考程度后，点击「开始测试」发起真实测试";
+      }
+      return state.testModal.streamChars > 0
+        ? `正在接收模型回复（已生成 ${state.testModal.streamChars} 字符）...`
+        : "正在等待模型响应（思考阶段可能需要数十秒）...";
     });
 
     const formatReplyMeta = computed(() => {
@@ -152,19 +139,6 @@ export const DashboardView = {
       emit("open-security");
     }
 
-    function syncEffortForSelectedModel() {
-      const options = currentEffortOptions.value;
-      if (!options.length) {
-        state.testModal.effort = "";
-        return;
-      }
-      if (options.some((o) => o.value === state.testModal.effort)) return;
-      const preferred = options.find((o) => o.value === "medium") || options[0];
-      state.testModal.effort = preferred.value;
-    }
-
-    watch(() => state.testModal.model, syncEffortForSelectedModel);
-
     function abortActiveTest() {
       if (activeTestController) {
         activeTestController.abort();
@@ -172,102 +146,59 @@ export const DashboardView = {
       }
     }
 
-    async function openTestModal(account) {
+    function openTestModal(account) {
       abortActiveTest();
-      const reqId = ++modalReqId;
-      state.testModal.account = account;
-      state.testModal.models = [];
-      state.testModal.modelsLoading = true;
-      state.testModal.modelsError = "";
-      state.testModal.model = "";
-      state.testModal.effort = "";
-      state.testModal.testing = false;
-      state.testModal.streamStatus = "";
-      state.testModal.testError = "";
-      state.testModal.replySrcdoc = "";
-      state.testModal.lastResult = null;
-
-      try {
-        const payload = await api.modelTest.models(account.id);
-        if (reqId !== modalReqId) return;
-        const models = (payload?.models || []).map(toModelView);
-        state.testModal.models = models;
-        if (models.length) {
-          state.testModal.model = models[0].value;
-          syncEffortForSelectedModel();
-        }
-      } catch (error) {
-        if (reqId !== modalReqId) return;
-        state.testModal.modelsError = error.message;
-        showToast(error.message, "error");
-      } finally {
-        if (reqId === modalReqId) {
-          state.testModal.modelsLoading = false;
-        }
-      }
+      state.testModal = createTestModal(account);
     }
 
     function closeTestModal() {
       abortActiveTest();
-      modalReqId += 1;
-      state.testModal.testing = false;
-      state.testModal.modelsLoading = false;
-      state.testModal.streamStatus = "";
-      state.testModal.account = null;
+      state.testModal = createTestModal();
     }
 
     async function runModelTest() {
       const account = state.testModal.account;
-      if (!account || !canRunTest.value) return;
+      if (!account || state.testModal.testing) return;
 
       abortActiveTest();
       const controller = new AbortController();
       activeTestController = controller;
-      const reqId = modalReqId;
       const model = state.testModal.model;
       const effort = state.testModal.effort;
 
       state.testModal.testing = true;
+      state.testModal.streamChars = 0;
       state.testModal.testError = "";
-      state.testModal.streamStatus = "正在连接模型服务...";
 
       try {
-        const payload = await api.modelTest.run(
+        const replyText = await api.codex.test(
           { accountId: account.id, model, effort },
           {
             signal: controller.signal,
-            onStatus(status) {
-              if (reqId !== modalReqId) return;
-              if (status?.stage === "thinking") {
-                state.testModal.streamStatus = "模型正在思考中，请稍候...";
-              } else if (status?.stage === "generating") {
-                const chars = Number(status.chars || 0);
-                state.testModal.streamStatus = chars > 0
-                  ? `正在接收模型回复（已生成 ${chars} 字符）...`
-                  : "正在接收模型回复...";
+            onProgress(chars) {
+              if (activeTestController === controller) {
+                state.testModal.streamChars = chars;
               }
             }
           }
         );
-        if (reqId !== modalReqId) return;
-        state.testModal.replySrcdoc = buildIframeSrcdoc(payload?.html || "");
+        if (activeTestController !== controller) return;
+        state.testModal.replySrcdoc = buildIframeSrcdoc(replyText);
         state.testModal.lastResult = {
-          model: payload?.model || model,
-          effortLabel: payload?.effort ? (EFFORT_LABELS[payload.effort] || payload.effort) : "",
-          testedAt: payload?.testedAt || new Date().toISOString()
+          model,
+          effortLabel: EFFORT_LABELS[effort] || effort,
+          testedAt: new Date().toISOString()
         };
         showToast("测试完成", "success");
       } catch (error) {
-        if (error?.name === "AbortError" || reqId !== modalReqId) return;
+        if (error?.name === "AbortError" || activeTestController !== controller) return;
         state.testModal.testError = error.message;
         showToast(error.message, "error");
       } finally {
         if (activeTestController === controller) {
           activeTestController = null;
-        }
-        if (reqId === modalReqId) {
           state.testModal.testing = false;
-          state.testModal.streamStatus = "";
+          state.testModal.streamChars = 0;
         }
       }
     }
@@ -276,7 +207,7 @@ export const DashboardView = {
     async function loadQuotas() {
       state.refreshing = true;
       try {
-        const payload = await api.quotas.refresh();
+        const payload = await api.codex.refreshQuotas();
         state.accounts = payload.accounts.map(toAccountView);
         state.summary = payload.summary;
         state.refreshedAt = payload.refreshedAt;
@@ -307,14 +238,13 @@ export const DashboardView = {
 
     onUnmounted(() => {
       abortActiveTest();
-      modalReqId += 1;
       window.removeEventListener("keydown", onKeyDown);
     });
 
     return {
       state,
-      currentEffortOptions,
-      canRunTest,
+      modelOptions: MODEL_OPTIONS,
+      effortOptions: EFFORT_OPTIONS,
       formatLastRefresh,
       formatTestTarget,
       formatTestPlaceholder,
