@@ -1,86 +1,10 @@
-import { CPA_BASE_URL, MANAGEMENT_KEY } from "../config.mjs";
-import { httpError } from "../http.mjs";
+import { cpaRequest, listCodexAccounts } from "./cpa.mjs";
 
 const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const WINDOW_5H = 5 * 3600;
 const WINDOW_7D = 7 * 24 * 3600;
 
-// 1. 底层 CPA 代理请求（带超时控制与错误规范化）
-async function cpaRequest(apiPath, { method = "GET", body, timeoutMs = 45000 } = {}) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const res = await fetch(`${CPA_BASE_URL}${apiPath}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${MANAGEMENT_KEY}`,
-        "Content-Type": "application/json"
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: controller.signal
-    });
-
-    // CPA 响应是外部数据：在这里统一规范为对象，后续代码直接使用
-    const text = await res.text();
-    let payload;
-    try {
-      payload = JSON.parse(text || "{}") || {};
-    } catch {
-      payload = { raw: text };
-    }
-
-    if (!res.ok) {
-      throw httpError(res.status, `CPA 请求失败：${payload.error || payload.raw || `HTTP ${res.status}`}`);
-    }
-    return payload;
-  } catch (err) {
-    if (err.name === "AbortError") throw httpError(504, "额度服务请求超时");
-    if (err instanceof TypeError) throw httpError(502, "额度服务不可用");
-    throw err;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-// 2. JWT Payload 解析辅助
-function parseJwt(token) {
-  if (typeof token !== "string" || !token.includes(".")) return null;
-  try {
-    const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
-    return JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
-  } catch {
-    return null;
-  }
-}
-
-// 3. 获取并筛选 Codex 账号列表
-async function listCodexAccounts() {
-  const payload = await cpaRequest("/v0/management/auth-files");
-  const files = Array.isArray(payload.files) ? payload.files : [];
-
-  return files
-    .filter((f) => String(f?.provider || f?.type || "").toLowerCase() === "codex")
-    .map((f) => {
-      const token = f?.id_token || f?.metadata?.id_token || f?.attributes?.id_token;
-      const claims = typeof token === "object" ? token : (parseJwt(token) || {});
-      const auth = claims["https://api.openai.com/auth"] || {};
-
-      const accountId = claims.chatgpt_account_id || auth.chatgpt_account_id || f?.account_id || f?.account || f?.project_id || "";
-      const rawPlan = claims.plan_type || auth.plan_type || f?.plan_type || f?.planType || "";
-      const planType = rawPlan ? String(rawPlan).toLowerCase() : null;
-
-      return {
-        authIndex: f?.auth_index || f?.authIndex || "",
-        accountId: String(accountId),
-        planType,
-        disabled: Boolean(f?.disabled),
-        unavailable: Boolean(f?.unavailable)
-      };
-    });
-}
-
-// 4. 解析配额窗口数据（5小时与周限额）
+// 1. 解析配额窗口数据（5小时与周限额）
 function parseQuota(payload) {
   const rateLimit = payload?.rate_limit || payload?.rateLimit || {};
   const windows = [];
@@ -116,7 +40,7 @@ function parseQuota(payload) {
   };
 }
 
-// 5. 请求 Wham 额度接口
+// 2. 请求 Wham 额度接口
 async function callWhamUsage(account) {
   if (!account.authIndex) throw new Error("missing auth_index");
   if (!account.accountId) throw new Error("missing chatgpt_account_id");
@@ -124,6 +48,8 @@ async function callWhamUsage(account) {
   const res = await cpaRequest("/v0/management/api-call", {
     method: "POST",
     timeoutMs: 60000,
+    timeoutMessage: "额度服务请求超时",
+    unavailableMessage: "额度服务不可用",
     body: {
       auth_index: account.authIndex,
       method: "GET",
@@ -146,7 +72,7 @@ async function callWhamUsage(account) {
   return parseQuota(JSON.parse(bodyText));
 }
 
-// 6. 状态推导辅助
+// 3. 状态推导辅助
 // 剩余额度分级阈值：窗口 level 与账户 dashboardStatus 共用，前端直接使用 level，不另行判断
 const DANGER_BELOW = 15;
 const LOW_BELOW = 35;
