@@ -85,7 +85,91 @@
           </svg>
           <span>刷新额度</span>
         </button>
+        <button class="btn-sm" type="button" @click="openTestModal(account)">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5"></polyline>
+            <line x1="12" y1="19" x2="20" y2="19"></line>
+          </svg>
+          <span>测试</span>
+        </button>
       </div>
     </article>
   </section>
+
+  <!-- 模型测试弹窗 -->
+  <div v-if="state.testModal.account" class="modal-backdrop" @click.self="closeTestModal">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="test-modal-title">
+      <header class="modal-header">
+        <div class="modal-title-group">
+          <h3 id="test-modal-title">模型测试</h3>
+          <p>{{ formatTestTarget }}</p>
+        </div>
+        <button class="btn-icon" type="button" title="关闭弹窗" @click="closeTestModal">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </header>
+
+      <form class="control-bar" @submit.prevent="runModelTest">
+        <div class="field-group">
+          <label for="test-model">模型</label>
+          <div class="select-wrap">
+            <select
+              id="test-model"
+              class="select-input"
+              v-model="state.testModal.model"
+              :disabled="state.testModal.testing"
+            >
+              <option v-for="option in modelOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="test-effort">思考程度</label>
+          <div class="select-wrap">
+            <select
+              id="test-effort"
+              class="select-input"
+              v-model="state.testModal.effort"
+              :disabled="state.testModal.testing"
+            >
+              <option v-for="option in effortOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </div>
+        </div>
+
+        <button class="btn-primary" type="submit" :disabled="state.testModal.testing">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <polygon points="5 3 19 12 5 21 5 3"></polygon>
+          </svg>
+          <span>{{ state.testModal.testing ? "测试中..." : "开始测试" }}</span>
+        </button>
+      </form>
+
+      <section class="reply-panel" aria-live="polite">
+        <div class="reply-header">
+          <span>模型回复</span>
+          <span v-if="formatReplyMeta" class="reply-meta">{{ formatReplyMeta }}</span>
+        </div>
+        <div class="reply-body">
+          <div v-if="state.testModal.testing" class="reply-placeholder">正在生成模型回复...</div>
+          <div v-else-if="state.testModal.replyHtml" class="reply-html" v-html="state.testModal.replyHtml"></div>
+          <div v-else class="reply-placeholder">选择模型与思考程度后，点击「开始测试」渲染回复内容</div>
+        </div>
+      </section>
+    </div>
+  </div>
 </div>
