@@ -2,19 +2,36 @@ import { httpError, jsonResponse } from "../http.mjs";
 import * as adminAuth from "../services/admin-auth.mjs";
 import * as fail2ban from "../services/fail2ban.mjs";
 import * as ipStats from "../services/ip-stats.mjs";
+import * as prompt from "../services/prompt.mjs";
+import * as modelTest from "../services/model-test.mjs";
 import { refreshQuotas } from "../services/codex-quota.mjs";
 
 // 全部接口清单："方法 路径" → handler(req)
 // /api/admin/* 除 verify 外统一在 handleApi 中校验 Bearer Token，handler 内无需再处理鉴权
 const routes = {
-  // Codex 额度
+  // Codex 额度与模型测试
   "POST /api/quotas/refresh": () => refreshQuotas(),
+  "GET /api/model-test/models": (req) => {
+    const accountId = new URL(req.url, "http://localhost").searchParams.get("accountId");
+    return modelTest.models(accountId);
+  },
+  "POST /api/model-test/run": async (req) => {
+    const body = await readJsonBody(req);
+    return modelTest.run(body);
+  },
 
   // 控制台登录
   "POST /api/admin/verify": async (req) => {
     const { password } = await readJsonBody(req);
     await adminAuth.verifyLogin(req, password);
     return null;
+  },
+
+  // 模型测试提示词
+  "GET /api/admin/prompt": () => prompt.get(),
+  "POST /api/admin/prompt": async (req) => {
+    const { prompt: content } = await readJsonBody(req);
+    return prompt.save(content);
   },
 
   // Fail2ban：写操作完成后返回最新状态，结构与 GET status 一致

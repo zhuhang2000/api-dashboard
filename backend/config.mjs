@@ -19,3 +19,4 @@ export const MANAGEMENT_KEY = process.env.MANAGEMENT_KEY;
 export const FAIL2BAN_JAIL = process.env.FAIL2BAN_JAIL || "cliproxy-401";
 export const IP_STATS_SCRIPT = process.env.IP_STATS_SCRIPT || "/opt/services/cli-proxy/logs/count_ips.py";
 export const IP_STATS_RESULT = process.env.IP_STATS_RESULT || "/opt/services/cli-proxy/logs/result.txt";
+export const MODEL_PROMPT_FILE = process.env.MODEL_PROMPT_FILE || path.resolve(import.meta.dirname, "data/model-prompt.txt");
