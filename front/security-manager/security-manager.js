@@ -7,6 +7,7 @@ import { api, auth, login, logout } from "../api.js";
 import { formatDateTime, loadHtmlText, showToast } from "../common/utils.js";
 
 const template = await loadHtmlText(new URL("./security-manager.html", import.meta.url));
+const PROMPT_STORAGE_KEY = "dashboard_model_prompt";
 
 // IP 类型：同时作为徽标的样式类与文字（徽标文字由 CSS 转为大写）
 function ipType(ip) {
@@ -35,6 +36,7 @@ export const SecurityView = {
   emits: ["back-to-dashboard"],
   setup(props, { emit }) {
     const state = reactive({
+      prompt: "",
       // 登录弹窗
       authPasswordInput: "",
       authSubmitting: false,
@@ -215,12 +217,27 @@ export const SecurityView = {
       }
     }
 
+    function savePrompt() {
+      try {
+        localStorage.setItem(PROMPT_STORAGE_KEY, state.prompt);
+        showToast("提示词已保存到当前浏览器", "success");
+      } catch {
+        showToast("无法保存提示词，请检查浏览器存储权限", "error");
+      }
+    }
+
     onMounted(() => {
+      try {
+        state.prompt = localStorage.getItem(PROMPT_STORAGE_KEY) ?? "";
+      } catch {
+        showToast("无法读取当前浏览器保存的提示词", "error");
+      }
       if (auth.token) loadAll();
     });
 
     return {
       state,
+      savePrompt,
       auth,
       formatSyncTime,
       formatStatsSpan,

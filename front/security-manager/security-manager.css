@@ -142,6 +142,21 @@
     box-shadow: 0 0 0 3px var(--primary-ring);
   }
 
+  .prompt-form {
+    display: grid;
+    justify-items: end;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+
+  .prompt-form textarea {
+    display: block;
+    height: auto;
+    padding: 8px 14px;
+    font-family: inherit;
+    resize: vertical;
+  }
+
   /* ========================================================================
      Cards（操作栏、封禁列表、频次统计）
      ======================================================================== */
