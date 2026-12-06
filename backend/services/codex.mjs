@@ -1,4 +1,6 @@
-import { CPA_BASE_URL, MANAGEMENT_KEY, CODEX_RESPONSES_URL } from "../config.mjs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { CPA_BASE_URL, MANAGEMENT_KEY, CODEX_RESPONSES_URL, TEST_RESULTS_DIR } from "../config.mjs";
 import { httpError } from "../http.mjs";
 import * as promptStore from "./prompt.mjs";
 
@@ -9,6 +11,8 @@ const DANGER_BELOW = 15;
 const LOW_BELOW = 35;
 const TEST_TIMEOUT_MS = 300000;
 const HEARTBEAT_INTERVAL_MS = 15000;
+const TEST_COOLDOWN_MS = 2 * 60 * 60 * 1000;
+const inFlightTests = new Set();
 
 async function cpaRequest(apiPath, { method = "GET", body, timeoutMs = 45000 } = {}) {
   const controller = new AbortController();
@@ -215,6 +219,70 @@ function extractErrorText(bodyText, statusCode) {
   return text.slice(0, 200);
 }
 
+function resultFilePath(accountId) {
+  const safe = String(accountId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (!safe) throw httpError(400, "缺少账号标识");
+  return path.join(TEST_RESULTS_DIR, `${safe}.json`);
+}
+
+async function readSavedResult(accountId) {
+  try {
+    const raw = await readFile(resultFilePath(accountId), "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function saveTestResult(accountId, record) {
+  await mkdir(TEST_RESULTS_DIR, { recursive: true });
+  await writeFile(resultFilePath(accountId), JSON.stringify(record, null, 2), "utf8");
+}
+
+function extractOutputText(output) {
+  if (!Array.isArray(output)) return "";
+  const parts = [];
+  for (const item of output) {
+    if (item?.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const block of item.content) {
+      if ((block?.type === "output_text" || typeof block?.text === "string") && block.text) {
+        parts.push(block.text);
+      }
+    }
+  }
+  return parts.join("");
+}
+
+function calcNextAllowedAt(result) {
+  const ts = result?.testedAt ? Date.parse(result.testedAt) : NaN;
+  if (!Number.isFinite(ts)) return null;
+  const nextAt = ts + TEST_COOLDOWN_MS;
+  return nextAt > Date.now() ? new Date(nextAt).toISOString() : null;
+}
+
+function formatRemainingTime(ms) {
+  const totalMinutes = Math.ceil(ms / 60000);
+  if (totalMinutes <= 1) return "不到 1 分钟";
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0 && minutes > 0) return `${hours} 小时 ${minutes} 分钟`;
+  if (hours > 0) return `${hours} 小时`;
+  return `${minutes} 分钟`;
+}
+
+/**
+ * 读取当前管理员提示词与指定账号上次保存的测试结果
+ */
+export async function getTestState(accountId) {
+  const id = String(accountId || "").trim();
+  if (!id) throw httpError(400, "缺少账号标识");
+  const [{ prompt }, result] = await Promise.all([
+    promptStore.get(),
+    readSavedResult(id)
+  ]);
+  return { prompt, result, nextAllowedAt: calcNextAllowedAt(result) };
+}
+
 /**
  * 读取管理员提示词，按指定账号、模型与思考等级流式透传上游 SSE 响应
  */
@@ -225,22 +293,43 @@ export async function test({ accountId, model, effort } = {}, res) {
     throw httpError(400, "缺少账号或模型参数");
   }
 
-  const { prompt } = await promptStore.get();
-  const promptText = String(prompt || "").trim();
-  if (!promptText) {
-    throw httpError(400, "尚未配置模型提示词，请先在安全控制台保存提示词");
+  if (inFlightTests.has(targetId)) {
+    throw httpError(429, "该账号正在执行模型测试，请稍候再试");
   }
+  inFlightTests.add(targetId);
 
-  const accounts = await listCodexAccounts();
-  const account = accounts.find((item) => item.authIndex === targetId);
-  if (!account) throw httpError(404, "未找到对应的 Codex 账号");
-  if (!account.name) throw httpError(400, "账号缺少凭据文件名，无法获取访问凭证");
+  let promptText;
+  let account;
+  let accessToken;
+  let chatgptAccountId;
+  try {
+    const saved = await readSavedResult(targetId);
+    const nextAllowedAt = calcNextAllowedAt(saved);
+    if (nextAllowedAt) {
+      const remainingMs = Date.parse(nextAllowedAt) - Date.now();
+      throw httpError(429, `每 2 小时仅允许测试一次，请在 ${formatRemainingTime(remainingMs)} 后重试`);
+    }
 
-  const cred = await cpaRequest(`/v0/management/auth-files/download?name=${encodeURIComponent(account.name)}`);
-  const accessToken = String(cred?.access_token || cred?.accessToken || "").trim();
-  const chatgptAccountId = String(cred?.account_id || cred?.accountId || account.accountId || "").trim();
-  if (!accessToken || !chatgptAccountId) {
-    throw httpError(502, "无法从 CPA 获取该账号的访问凭证");
+    const { prompt } = await promptStore.get();
+    promptText = String(prompt || "").trim();
+    if (!promptText) {
+      throw httpError(400, "尚未配置模型提示词，请先在安全控制台保存提示词");
+    }
+
+    const accounts = await listCodexAccounts();
+    account = accounts.find((item) => item.authIndex === targetId);
+    if (!account) throw httpError(404, "未找到对应的 Codex 账号");
+    if (!account.name) throw httpError(400, "账号缺少凭据文件名，无法获取访问凭证");
+
+    const cred = await cpaRequest(`/v0/management/auth-files/download?name=${encodeURIComponent(account.name)}`);
+    accessToken = String(cred?.access_token || cred?.accessToken || "").trim();
+    chatgptAccountId = String(cred?.account_id || cred?.accountId || account.accountId || "").trim();
+    if (!accessToken || !chatgptAccountId) {
+      throw httpError(502, "无法从 CPA 获取该账号的访问凭证");
+    }
+  } catch (err) {
+    inFlightTests.delete(targetId);
+    throw err;
   }
 
   const reasoningEffort = String(effort || "").trim();
@@ -287,6 +376,7 @@ export async function test({ accountId, model, effort } = {}, res) {
       signal: controller.signal
     });
   } catch (err) {
+    inFlightTests.delete(targetId);
     streamDone = true;
     clearTimeout(timeoutId);
     res.off("close", onClose);
@@ -296,6 +386,7 @@ export async function test({ accountId, model, effort } = {}, res) {
   }
 
   if (!upstream.ok || !upstream.body) {
+    inFlightTests.delete(targetId);
     const errText = upstream.ok ? "" : await upstream.text().catch(() => "");
     streamDone = true;
     clearTimeout(timeoutId);
@@ -318,6 +409,36 @@ export async function test({ accountId, model, effort } = {}, res) {
     }
   }, HEARTBEAT_INTERVAL_MS);
 
+  const decoder = new TextDecoder();
+  let sseBuffer = "";
+  let completedText = "";
+  const doneTexts = [];
+  let deltaText = "";
+  let hasStreamError = false;
+
+  const processSseLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) return;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    let evt;
+    try {
+      evt = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (evt?.type === "error" || evt?.type === "response.failed") {
+      hasStreamError = true;
+    } else if (evt?.type === "response.output_text.delta" && typeof evt.delta === "string") {
+      deltaText += evt.delta;
+    } else if (evt?.type === "response.output_text.done" && typeof evt.text === "string") {
+      doneTexts.push(evt.text);
+    } else if (evt?.type === "response.completed" || evt?.type === "response.done") {
+      const text = extractOutputText(evt.response?.output);
+      if (text) completedText = text;
+    }
+  };
+
   try {
     for await (const chunk of upstream.body) {
       if (clientClosed || res.writableEnded) break;
@@ -325,6 +446,33 @@ export async function test({ accountId, model, effort } = {}, res) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       if (buf.length > 0) {
         atLineBoundary = buf[buf.length - 1] === 0x0a;
+      }
+      sseBuffer += decoder.decode(buf, { stream: true });
+      const lines = sseBuffer.split(/\r?\n/);
+      sseBuffer = lines.pop() ?? "";
+      for (const line of lines) processSseLine(line);
+    }
+
+    sseBuffer += decoder.decode();
+    if (sseBuffer.trim()) {
+      for (const line of sseBuffer.split(/\r?\n/)) processSseLine(line);
+    }
+
+    if (!clientClosed && !timedOut && !hasStreamError) {
+      const finalHtml = (completedText || doneTexts.join("\n") || deltaText).trim();
+      if (finalHtml) {
+        try {
+          await saveTestResult(targetId, {
+            accountId: targetId,
+            model: modelId,
+            effort: reasoningEffort,
+            prompt: promptText,
+            html: finalHtml,
+            testedAt: new Date().toISOString()
+          });
+        } catch (saveErr) {
+          console.error("[Codex Test Save Error]", saveErr);
+        }
       }
     }
   } catch (err) {
@@ -334,6 +482,7 @@ export async function test({ accountId, model, effort } = {}, res) {
       res.write(`${prefix}event: error\ndata: ${JSON.stringify({ type: "error", error: { message: msg } })}\n\n`);
     }
   } finally {
+    inFlightTests.delete(targetId);
     streamDone = true;
     clearInterval(heartbeatId);
     clearTimeout(timeoutId);

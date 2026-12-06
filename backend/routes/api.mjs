@@ -10,6 +10,10 @@ import * as codex from "../services/codex.mjs";
 const routes = {
   // Codex 额度与模型测试
   "POST /api/quotas/refresh": () => codex.refreshQuotas(),
+  "GET /api/codex/test": (req) => {
+    const accountId = new URL(req.url, "http://localhost").searchParams.get("accountId");
+    return codex.getTestState(accountId);
+  },
   "POST /api/codex/test": async (req, res) => codex.test(await readJsonBody(req), res),
 
   // 控制台登录
