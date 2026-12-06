@@ -15,9 +15,9 @@ const routes = {
     const accountId = new URL(req.url, "http://localhost").searchParams.get("accountId");
     return modelTest.models(accountId);
   },
-  "POST /api/model-test/run": async (req) => {
+  "POST /api/model-test/run": async (req, res) => {
     const body = await readJsonBody(req);
-    return modelTest.run(body);
+    return modelTest.run(body, req, res);
   },
 
   // 控制台登录
@@ -64,7 +64,10 @@ export async function handleApi(req, res, pathname) {
   if (pathname.startsWith("/api/admin/") && pathname !== "/api/admin/verify") {
     adminAuth.requireAdmin(req);
   }
-  jsonResponse(res, 200, await handler(req));
+  const payload = await handler(req, res);
+  if (!res.writableEnded) {
+    jsonResponse(res, 200, payload);
+  }
 }
 
 // 读取 JSON 请求体：空请求体视为 {}，不是 JSON 对象一律拒绝（请求体只在这里校验一次）

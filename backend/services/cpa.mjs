@@ -78,3 +78,26 @@ export async function listCodexAccounts() {
       };
     });
 }
+
+// 从 CPA 下载指定 Codex 账号的最新访问凭证（供上游直连流式请求使用）
+export async function getCodexCredential(account) {
+  if (!account?.name) {
+    throw httpError(400, "账号缺少凭据文件名，无法获取访问凭证");
+  }
+  const payload = await cpaRequest(`/v0/management/auth-files/download?name=${encodeURIComponent(account.name)}`);
+  const accessToken = String(payload?.access_token || payload?.accessToken || "").trim();
+  const accountId = String(payload?.account_id || payload?.accountId || account.accountId || "").trim();
+  if (!accessToken) {
+    throw httpError(502, "无法从 CPA 获取该账号的访问凭证");
+  }
+  return { accessToken, accountId };
+}
+
+// 请求 CPA 刷新指定账号凭据
+export async function refreshCodexCredential(account) {
+  if (!account?.name) return;
+  await cpaRequest("/v0/management/auth-files/refresh", {
+    method: "POST",
+    body: { name: account.name, auth_index: account.authIndex }
+  });
+}

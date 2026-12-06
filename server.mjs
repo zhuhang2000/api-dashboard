@@ -19,10 +19,14 @@ const server = http.createServer(async (req, res) => {
     if (statusCode >= 500) {
       console.error(`[${req.method} ${req.url}]`, error);
     }
-    jsonResponse(res, statusCode, {
-      error: error.statusCode ? error.message : "服务器内部错误",
-      code: error.code
-    });
+    if (!res.headersSent) {
+      jsonResponse(res, statusCode, {
+        error: error.statusCode ? error.message : "服务器内部错误",
+        code: error.code
+      });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
   }
 });
 
