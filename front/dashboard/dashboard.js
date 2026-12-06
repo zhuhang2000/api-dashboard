@@ -48,13 +48,18 @@ const FRAGMENT_BASE_CSS = `
 `;
 
 /**
- * 构建沙箱 iframe srcdoc：完整 HTML 文档直接渲染以保留样式与动画，片段补充基础排版样式
+ * 构建沙箱 iframe srcdoc：提取纯 HTML（去除代码块外层的说明文字与围栏），片段补充基础排版样式
  */
 function buildIframeSrcdoc(rawHtml) {
   let html = String(rawHtml || "").trim();
-  const fenced = html.match(/^```(?:html|xml|svg)?\s*\r?\n?([\s\S]*?)\r?\n?```$/i);
+  const fenced = html.match(/```(?:html|xml|svg)?\s*\r?\n([\s\S]*?)\r?\n```/i);
   if (fenced) {
     html = fenced[1].trim();
+  } else {
+    const doc = html.match(/(?:<!doctype\s+html[^>]*>\s*)?<html\b[\s\S]*<\/html>/i);
+    if (doc) {
+      html = doc[0].trim();
+    }
   }
   if (/<!doctype|<html\b/i.test(html)) {
     return html;
