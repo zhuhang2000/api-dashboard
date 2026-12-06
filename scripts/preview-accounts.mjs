@@ -28,6 +28,7 @@ Object.assign(process.env, {
   HOST: host,
   PORT: String(port),
   MODEL_PROMPT_FILE: process.env.MODEL_PROMPT_FILE || path.join(os.tmpdir(), `cpa-preview-prompt-${port}.txt`),
+  TEST_RESULTS_DIR: process.env.TEST_RESULTS_DIR || path.join(os.tmpdir(), `cpa-preview-results-${port}`),
   CODEX_RESPONSES_URL: `${origin}/mock/codex/responses`
 });
 const { handleApi } = await import("../backend/routes/api.mjs");
