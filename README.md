@@ -134,9 +134,11 @@ MANAGEMENT_KEY=your-management-key
 # 启动生产服务
 npm start
 
-# 启动开发监听服务
+# 启动本地模拟账户看板（自动重启）
 npm run dev
 ```
+
+本地预览默认地址为 `http://127.0.0.1:4174`。点击「控制台」，输入开发预览密码 `local-preview` 即可登录。
 
 ### 5.2 Systemd 配置文件 (`/etc/systemd/system/api-dashboard.service`)
 
