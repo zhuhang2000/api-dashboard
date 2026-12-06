@@ -4,6 +4,10 @@
 
 ---
 
+# 快速部署
+ ```bash
+ssh ada-vps-servers "cd /opt/services/api-dashboard && git pull && systemctl restart api-dashboard.service"
+ ```
 ## 1. 服务清单与状态管理
 
 | 服务名称 | 描述 | 监听端口 | 启动方式 |

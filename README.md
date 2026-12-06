@@ -107,7 +107,8 @@ MANAGEMENT_KEY=your-management-key
 | 接口路径 | 方法 | 鉴权要求 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `/api/quotas/refresh` | `POST` | 无 | 刷新所有 Codex 账号额度 |
-| `/api/codex/test` | `POST` | 无 | 使用管理员保存的提示词流式调用模型并返回 SSE 响应 |
+| `/api/codex/test` | `GET` | 无 | 获取当前提示词及指定账号上次保存的模型测试结果 (`?accountId=...`) |
+| `/api/codex/test` | `POST` | 无 | 使用管理员保存的提示词流式调用模型，完成后按账号保存并覆盖结果 |
 | `/api/admin/verify` | `POST` | 密码校验 | 验证管理员密码（输错 5 次自动触发 IP 封禁） |
 | `/api/admin/prompt` | `GET` | `Bearer Token` | 读取管理员保存的模型测试提示词 |
 | `/api/admin/prompt` | `POST` | `Bearer Token` | 保存模型测试提示词 (`{ "prompt": "..." }`) |
