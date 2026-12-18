@@ -9,12 +9,8 @@ import { formatDateTime, loadHtmlText, showToast } from "../common/utils.js";
 const template = await loadHtmlText(new URL("./dashboard.html", import.meta.url));
 
 const MODEL_OPTIONS = [
-  { value: "gpt-6.2-astra", label: "GPT 6.2 Astra" },
-  { value: "gpt-6.2-sol", label: "GPT 6.2 Sol" },
-  { value: "gpt-6.1-sol", label: "GPT 6.1 Sol" },
-  { value: "gpt-6.1-terra", label: "GPT 6.1 Terra" },
-  { value: "gpt-6-astra", label: "GPT 6.0 Astra" },
-  { value: "gpt-5.6-sol", label: "GPT 5.6 Sol" }
+  { value: "gpt-6.3-astra", label: "GPT 6.3 Astra" },
+  { value: "gpt-6.2-sol", label: "GPT 6.2 Sol" }
 ];
 
 const EFFORT_OPTIONS = [
